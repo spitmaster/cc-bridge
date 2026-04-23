@@ -1,0 +1,39 @@
+# Build output
+/cc-bridge
+/cc-bridge.exe
+/dist/
+/build/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Go tooling
+*.test
+*.out
+*.prof
+coverage.out
+coverage.html
+vendor/
+
+# Local runtime state — these hold secrets and per-machine data, never commit
+/config.yaml
+/test-config.yaml
+/logs/
+/test.log
+/testdata/
+
+# IDE / editors
+/.idea/
+/.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Claude Code local overrides (user-specific permissions etc.)
+/.claude/settings.local.json

@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>cc-bridge · 飞书 × Claude Code 桥接</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<script src="https://cdn.tailwindcss.com"></script>
+<script defer src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script>
+<style>
+  [x-cloak]{display:none!important}
+  .log-line{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:1.4}
+  .log-INFO{color:#0f766e}
+  .log-WARN{color:#b45309}
+  .log-ERROR{color:#b91c1c}
+  .log-DEBUG{color:#6b7280}
+  .state-running{background:#10b981;color:#fff}
+  .state-idle{background:#64748b;color:#fff}
+  .state-disabled{background:#d1d5db;color:#374151}
+  .state-failed{background:#ef4444;color:#fff}
+</style>
+</head>
+<body class="bg-slate-50 text-slate-800" x-data="app()" x-init="boot()" x-cloak>
+
+{{if .BindWarning}}
+<div class="bg-red-600 text-white text-sm px-4 py-2 text-center">
+  ⚠ 当前监听 {{.Bind}},非本机亦可访问。请确认已设置访问口令。
+</div>
+{{end}}
+
+<header class="bg-white border-b shadow-sm">
+  <div class="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
+    <div class="flex items-center space-x-3">
+      <div class="font-semibold">cc-bridge</div>
+      <span class="text-xs text-slate-500">飞书 × Claude Code</span>
+    </div>
+    <div class="text-xs text-slate-500">
+      {{.Bind}}:{{.Port}} · {{.Version}}
+      <span class="ml-2" :class="sseConnected?'text-emerald-600':'text-amber-600'">
+        ● <span x-text="sseConnected?'实时连接':'重连中'"></span>
+      </span>
+    </div>
+  </div>
+  <nav class="max-w-7xl mx-auto px-4 pb-0 flex space-x-1 text-sm">
+    <template x-for="t in tabs" :key="t.id">
+      <button @click="tab=t.id" :class="tab===t.id?'border-b-2 border-indigo-600 text-indigo-700':'text-slate-500 hover:text-slate-800'" class="px-3 py-2" x-text="t.label"></button>
+    </template>
+  </nav>
+</header>
+
+<main class="max-w-7xl mx-auto p-4">
+
+<!-- DASHBOARD -->
+<section x-show="tab==='dashboard'" class="space-y-4">
+  <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+    <div class="bg-white rounded-lg shadow p-4">
+      <div class="text-xs text-slate-500">运行时长</div>
+      <div class="text-xl font-semibold" x-text="formatUptime(health.uptime_seconds)"></div>
+    </div>
+    <div class="bg-white rounded-lg shadow p-4">
+      <div class="text-xs text-slate-500">版本</div>
+      <div class="text-xl font-semibold" x-text="health.version||'-'"></div>
+    </div>
+    <div class="bg-white rounded-lg shadow p-4">
+      <div class="text-xs text-slate-500">项目数</div>
+      <div class="text-xl font-semibold" x-text="projects.length"></div>
+    </div>
+  </div>
+
+  <div class="bg-white rounded-lg shadow">
+    <div class="px-4 py-3 border-b flex items-center justify-between">
+      <div class="font-medium">项目进程</div>
+      <button @click="tab='projects'" class="text-xs text-indigo-600 hover:underline">管理项目 →</button>
+    </div>
+    <div class="p-4">
+      <table class="w-full text-sm">
+        <thead class="text-slate-500 text-xs">
+          <tr><th class="text-left py-2">名称</th><th class="text-left">状态</th><th class="text-left">会话</th><th class="text-left">最近错误</th><th class="text-right">操作</th></tr>
+        </thead>
+        <tbody>
+          <template x-for="p in projects" :key="p.name">
+            <tr class="border-t">
+              <td class="py-2" x-text="p.name"></td>
+              <td><span class="px-2 py-0.5 rounded text-xs" :class="'state-'+p.state" x-text="p.state"></span></td>
+              <td class="text-xs text-slate-500" x-text="p.session_id?p.session_id.slice(0,8)+'…':'—'"></td>
+              <td class="text-xs text-red-600 truncate max-w-xs" x-text="p.last_error||''"></td>
+              <td class="text-right space-x-1">
+                <button @click="projectAction(p.name,'start')" class="text-xs text-emerald-600">启动</button>
+                <button @click="projectAction(p.name,'stop')" class="text-xs text-slate-600">停止</button>
+                <button @click="projectAction(p.name,'restart')" class="text-xs text-indigo-600">重启</button>
+              </td>
+            </tr>
+          </template>
+          <tr x-show="projects.length===0"><td colspan="5" class="py-4 text-center text-slate-400">尚未配置项目</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="bg-white rounded-lg shadow">
+    <div class="px-4 py-3 border-b font-medium">最近飞书消息</div>
+    <div class="p-4 space-y-1 text-xs">
+      <template x-for="(m,i) in feishuMessages.slice().reverse()" :key="i">
+        <div class="flex space-x-2">
+          <span class="text-slate-400 w-16" x-text="formatTime(m.ts)"></span>
+          <span class="font-semibold" :class="m.dir==='in'?'text-emerald-600':'text-indigo-600'" x-text="m.dir==='in'?'IN':'OUT'"></span>
+          <span class="truncate" x-text="m.text"></span>
+        </div>
+      </template>
+      <div x-show="feishuMessages.length===0" class="text-slate-400">暂无消息</div>
+    </div>
+  </div>
+</section>
+
+<!-- FEISHU CONFIG -->
+<section x-show="tab==='feishu'" class="space-y-4">
+  <div class="bg-white rounded-lg shadow p-6 max-w-2xl">
+    <div class="font-medium mb-4">飞书机器人配置</div>
+    <div class="space-y-4">
+      <template x-for="f in feishuFields" :key="f.key">
+        <div>
+          <label class="block text-sm text-slate-600 mb-1" x-text="f.label"></label>
+          <div class="flex space-x-2">
+            <input :type="f.secret && !f.reveal ? 'password' : 'text'"
+                   x-model="config.feishu[f.key]"
+                   class="flex-1 border rounded px-3 py-2 text-sm" />
+            <button x-show="f.secret" @click="reveal(f)" class="px-3 py-2 border rounded text-xs" x-text="f.reveal?'隐藏':'显示'"></button>
+          </div>
+        </div>
+      </template>
+      <div>
+        <label class="block text-sm text-slate-600 mb-1">机器人名称</label>
+        <input type="text" x-model="config.feishu.bot_name" class="w-full border rounded px-3 py-2 text-sm" />
+      </div>
+      <div>
+        <label class="block text-sm text-slate-600 mb-1">Webhook 路径</label>
+        <input type="text" readonly :value="config.feishu.webhook_path" class="w-full border rounded px-3 py-2 text-sm bg-slate-50 text-slate-500" />
+        <p class="text-xs text-slate-500 mt-1">完整地址:http://<您的公网地址></span><span x-text="config.feishu.webhook_path"></span></p>
+      </div>
+    </div>
+    <div class="mt-6 flex space-x-2">
+      <button @click="testFeishu()" class="px-4 py-2 border rounded text-sm">测试凭据</button>
+      <button @click="saveConfig()" class="px-4 py-2 bg-indigo-600 text-white rounded text-sm">保存</button>
+      <span x-show="testResult" class="self-center text-sm" :class="testResult.ok?'text-emerald-600':'text-red-600'" x-text="testResult.msg"></span>
+    </div>
+  </div>
+</section>
+
+<!-- PROJECTS -->
+<section x-show="tab==='projects'" class="space-y-4">
+  <div class="bg-white rounded-lg shadow">
+    <div class="px-4 py-3 border-b flex items-center justify-between">
+      <div class="font-medium">项目列表</div>
+      <button @click="addProject()" class="text-sm text-indigo-600">+ 新增项目</button>
+    </div>
+    <table class="w-full text-sm">
+      <thead class="text-slate-500 text-xs">
+        <tr><th class="text-left px-4 py-2">名称</th><th class="text-left">路径</th><th class="text-left">超时</th><th class="text-center">启用</th><th></th></tr>
+      </thead>
+      <tbody>
+        <template x-for="(p,i) in config.projects" :key="i">
+          <tr class="border-t">
+            <td class="px-4 py-2"><input x-model="p.name" class="border rounded px-2 py-1 text-sm w-32" /></td>
+            <td><input x-model="p.path" class="border rounded px-2 py-1 text-sm w-full" /></td>
+            <td><input type="number" x-model.number="p.timeout_seconds" class="border rounded px-2 py-1 text-sm w-20" /></td>
+            <td class="text-center"><input type="checkbox" x-model="p.enabled" /></td>
+            <td class="text-right pr-4"><button @click="removeProject(i)" class="text-red-600 text-xs">删除</button></td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+    <div x-show="config.projects.length===0" class="p-6 text-center text-slate-400 text-sm">尚未配置项目</div>
+    <div class="p-4 border-t">
+      <button @click="saveConfig()" class="px-4 py-2 bg-indigo-600 text-white rounded text-sm">保存</button>
+    </div>
+  </div>
+</section>
+
+<!-- SETTINGS -->
+<section x-show="tab==='settings'" class="space-y-4">
+  <div class="bg-white rounded-lg shadow p-6 max-w-2xl">
+    <div class="font-medium mb-4">服务设置</div>
+    <div class="grid grid-cols-2 gap-4">
+      <div><label class="block text-sm text-slate-600 mb-1">监听地址</label>
+        <input x-model="config.server.bind" class="w-full border rounded px-3 py-2 text-sm" /></div>
+      <div><label class="block text-sm text-slate-600 mb-1">端口</label>
+        <input type="number" x-model.number="config.server.port" class="w-full border rounded px-3 py-2 text-sm" /></div>
+      <div><label class="block text-sm text-slate-600 mb-1">访问口令(非本机绑定必填)</label>
+        <input type="password" x-model="config.server.auth_password" class="w-full border rounded px-3 py-2 text-sm" /></div>
+      <div class="flex items-end"><label class="text-sm"><input type="checkbox" x-model="config.server.auto_open_browser" /> 启动时自动打开浏览器</label></div>
+    </div>
+    <hr class="my-6" />
+    <div class="font-medium mb-4">指令路由</div>
+    <div class="grid grid-cols-2 gap-4">
+      <div><label class="block text-sm text-slate-600 mb-1">触发前缀</label>
+        <input x-model="config.router.trigger_prefix" class="w-full border rounded px-3 py-2 text-sm" /></div>
+      <div><label class="block text-sm text-slate-600 mb-1">默认超时(秒)</label>
+        <input type="number" x-model.number="config.router.default_timeout_seconds" class="w-full border rounded px-3 py-2 text-sm" /></div>
+      <div class="col-span-2"><label class="block text-sm text-slate-600 mb-1">黑名单关键词(逗号分隔)</label>
+        <input :value="(config.router.deny_keywords||[]).join(', ')" @change="config.router.deny_keywords=$event.target.value.split(',').map(s=>s.trim()).filter(Boolean)" class="w-full border rounded px-3 py-2 text-sm" /></div>
+    </div>
+    <hr class="my-6" />
+    <div class="font-medium mb-4">Claude CLI</div>
+    <div class="grid grid-cols-2 gap-4">
+      <div class="col-span-2"><label class="block text-sm text-slate-600 mb-1">可执行文件(留空走 PATH)</label>
+        <input x-model="config.claude.binary" class="w-full border rounded px-3 py-2 text-sm" /></div>
+      <div class="col-span-2"><label class="block text-sm text-slate-600 mb-1">全局启动参数(空格分隔)</label>
+        <input :value="(config.claude.common_args||[]).join(' ')" @change="config.claude.common_args=$event.target.value.split(/\s+/).filter(Boolean)" class="w-full border rounded px-3 py-2 text-sm" /></div>
+    </div>
+    <hr class="my-6" />
+    <div class="font-medium mb-4">日志</div>
+    <div class="grid grid-cols-2 gap-4">
+      <div><label class="block text-sm text-slate-600 mb-1">级别</label>
+        <select x-model="config.logging.level" class="w-full border rounded px-3 py-2 text-sm">
+          <option>DEBUG</option><option>INFO</option><option>WARN</option><option>ERROR</option>
+        </select></div>
+      <div><label class="block text-sm text-slate-600 mb-1">目录</label>
+        <input x-model="config.logging.dir" class="w-full border rounded px-3 py-2 text-sm" /></div>
+    </div>
+    <div class="mt-6"><button @click="saveConfig()" class="px-4 py-2 bg-indigo-600 text-white rounded text-sm">保存</button></div>
+  </div>
+</section>
+
+<!-- LOGS -->
+<section x-show="tab==='logs'" class="space-y-2">
+  <div class="flex items-center space-x-2">
+    <select x-model="logFilter" class="border rounded px-2 py-1 text-sm">
+      <option value="">所有项目</option>
+      <template x-for="p in projects" :key="p.name"><option :value="p.name" x-text="p.name"></option></template>
+    </select>
+    <label class="text-sm"><input type="checkbox" x-model="logAutoScroll" /> 自动滚动</label>
+    <button @click="logs=[]" class="text-xs text-slate-500">清屏</button>
+  </div>
+  <div class="bg-white rounded-lg shadow p-3 h-[560px] overflow-auto" x-ref="logBox">
+    <template x-for="(l,i) in filteredLogs()" :key="i">
+      <div class="log-line" :class="'log-'+l.level">
+        <span class="text-slate-400" x-text="formatTime(l.ts)"></span>
+        <span x-text="l.level"></span>
+        <span class="text-slate-600" x-show="l.project" x-text="'['+l.project+']'"></span>
+        <span x-text="l.msg"></span>
+      </div>
+    </template>
+    <div x-show="filteredLogs().length===0" class="text-slate-400 text-sm">暂无日志</div>
+  </div>
+</section>
+
+<!-- DEBUG -->
+<section x-show="tab==='debug'" class="space-y-4">
+  <div class="bg-white rounded-lg shadow p-4">
+    <div class="flex items-center space-x-2 mb-3">
+      <select x-model="debugProject" class="border rounded px-3 py-2 text-sm">
+        <option value="">选择项目</option>
+        <template x-for="p in projects" :key="p.name"><option :value="p.name" x-text="p.name"></option></template>
+      </select>
+      <button @click="debugSend()" :disabled="!debugProject||!debugInput.trim()" class="px-4 py-2 bg-indigo-600 text-white rounded text-sm disabled:bg-slate-300">发送 (Ctrl+Enter)</button>
+      <button @click="debugOutput=''" class="text-xs text-slate-500">清空输出</button>
+    </div>
+    <textarea x-model="debugInput" @keydown.ctrl.enter.prevent="debugSend()" rows="4" class="w-full border rounded px-3 py-2 text-sm font-mono" placeholder="输入给 Claude 的消息,Ctrl+Enter 发送"></textarea>
+    <pre class="mt-3 bg-slate-900 text-slate-100 rounded p-3 h-[360px] overflow-auto text-xs whitespace-pre-wrap" x-text="debugOutput||'(尚未开始)'"></pre>
+  </div>
+</section>
+
+</main>
+
+<div x-show="toast.show" x-transition class="fixed bottom-4 right-4 px-4 py-3 rounded shadow-lg text-sm" :class="toast.ok?'bg-emerald-600 text-white':'bg-red-600 text-white'" x-text="toast.msg"></div>
+
+<script>
+function app(){
+  return {
+    tab: 'dashboard',
+    tabs: [
+      {id:'dashboard', label:'仪表盘'},
+      {id:'feishu',    label:'飞书'},
+      {id:'projects',  label:'项目'},
+      {id:'settings',  label:'设置'},
+      {id:'logs',      label:'日志'},
+      {id:'debug',     label:'调试'},
+    ],
+    config: {server:{},feishu:{},router:{},claude:{},logging:{},projects:[]},
+    feishuFields: [
+      {key:'app_id',             label:'App ID',             secret:false, reveal:false},
+      {key:'app_secret',         label:'App Secret',         secret:true,  reveal:false},
+      {key:'verification_token', label:'Verification Token', secret:true,  reveal:false},
+      {key:'encrypt_key',        label:'Encrypt Key (可选)', secret:true,  reveal:false},
+    ],
+    projects: [],
+    health: {},
+    logs: [],
+    logFilter: '',
+    logAutoScroll: true,
+    feishuMessages: [],
+    debugProject: '',
+    debugInput: '',
+    debugOutput: '',
+    debugReqID: '',
+    sseConnected: false,
+    testResult: null,
+    toast: {show:false, ok:true, msg:''},
+
+    async boot(){
+      await this.loadAll();
+      this.startSSE();
+      setInterval(()=>this.loadHealth(), 5000);
+      setInterval(()=>this.loadProjects(), 5000);
+    },
+    async loadAll(){
+      await Promise.all([this.loadConfig(), this.loadProjects(), this.loadHealth()]);
+    },
+    async loadConfig(){
+      const r = await fetch('/api/config');
+      this.config = await r.json();
+      this.config.projects = this.config.projects || [];
+    },
+    async loadProjects(){
+      const r = await fetch('/api/projects');
+      this.projects = await r.json();
+    },
+    async loadHealth(){
+      try{ const r = await fetch('/api/health'); this.health = await r.json(); }catch(e){}
+    },
+    async saveConfig(){
+      const r = await fetch('/api/config', {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(this.config)});
+      const j = await r.json();
+      if(!r.ok){ this.showToast(false, j.error || '保存失败'); return; }
+      this.showToast(true, j.requires_restart ? '已保存(部分更改需重启服务)' : '已保存');
+      await this.loadAll();
+    },
+    async testFeishu(){
+      this.testResult = null;
+      const body = {app_id: this.config.feishu.app_id, app_secret: this.config.feishu.app_secret};
+      const r = await fetch('/api/config/test-feishu', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+      const j = await r.json();
+      this.testResult = {ok: j.ok, msg: j.ok ? '✔ 凭据有效,'+j.tenant_access_token_expires_in+'s 过期' : '✘ '+j.error};
+    },
+    async reveal(field){
+      if(field.reveal){ field.reveal = false; return; }
+      const r = await fetch('/api/config/reveal?field=feishu.'+field.key);
+      if(r.ok){
+        const j = await r.json();
+        this.config.feishu[field.key] = j.value;
+        field.reveal = true;
+      }
+    },
+    addProject(){
+      this.config.projects.push({name:'', path:'', timeout_seconds:300, enabled:true});
+    },
+    removeProject(i){
+      if(confirm('确定删除?将停止子进程并清除会话上下文')) this.config.projects.splice(i,1);
+    },
+    async projectAction(name, action){
+      const r = await fetch(`/api/projects/${name}/${action}`, {method:'POST'});
+      const j = await r.json();
+      this.showToast(j.ok, j.ok ? `${action} 成功` : (j.error || '失败'));
+      this.loadProjects();
+    },
+    async debugSend(){
+      const text = this.debugInput.trim();
+      if(!text || !this.debugProject) return;
+      this.debugOutput = '';
+      const r = await fetch(`/api/projects/${this.debugProject}/send`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({content:text})});
+      const j = await r.json();
+      if(!r.ok){ this.showToast(false, j.error||'发送失败'); return; }
+      this.debugReqID = j.request_id;
+      this.debugInput = '';
+    },
+    filteredLogs(){
+      if(!this.logFilter) return this.logs;
+      return this.logs.filter(l => l.project === this.logFilter);
+    },
+    formatTime(ts){
+      if(!ts) return '';
+      const d = new Date(ts);
+      return d.toTimeString().slice(0,8);
+    },
+    formatUptime(s){
+      if(!s) return '-';
+      const h = Math.floor(s/3600), m = Math.floor((s%3600)/60), sec = s%60;
+      return `${h}h ${m}m ${sec}s`;
+    },
+    showToast(ok, msg){
+      this.toast = {show:true, ok, msg};
+      setTimeout(()=>{this.toast.show=false}, 3000);
+    },
+
+    startSSE(){
+      const es = new EventSource('/events');
+      es.addEventListener('log', e => {
+        const d = JSON.parse(e.data);
+        this.logs.push({...d.payload, ts: d.ts});
+        if(this.logs.length > 500) this.logs.shift();
+        if(this.logAutoScroll) this.$nextTick(()=>{ const b = this.$refs.logBox; if(b) b.scrollTop = b.scrollHeight; });
+      });
+      es.addEventListener('process_state', e => {
+        const d = JSON.parse(e.data).payload;
+        const i = this.projects.findIndex(p => p.name === d.project);
+        if(i>=0){
+          this.projects[i] = {...this.projects[i], state:d.state, session_id:d.session_id, last_error:d.last_error, enabled:d.enabled};
+        }
+      });
+      es.addEventListener('process_output', e => {
+        const d = JSON.parse(e.data).payload;
+        if(this.debugReqID && d.request_id === this.debugReqID){
+          if(d.text) this.debugOutput += d.text;
+          if(d.final) this.debugOutput = d.final;
+          if(d.err) this.debugOutput += `\n[stderr] ${d.err}`;
+          if(d.done) this.debugOutput += '\n\n--- 完成 ---';
+        }
+      });
+      es.addEventListener('feishu_message_in', e => {
+        const d = JSON.parse(e.data);
+        this.feishuMessages.push({ts:d.ts, dir:'in', text:d.payload.text||''});
+        if(this.feishuMessages.length>20) this.feishuMessages.shift();
+      });
+      es.addEventListener('feishu_message_out', e => {
+        const d = JSON.parse(e.data);
+        this.feishuMessages.push({ts:d.ts, dir:'out', text:d.payload.text||''});
+        if(this.feishuMessages.length>20) this.feishuMessages.shift();
+      });
+      es.onopen  = () => { this.sseConnected = true; };
+      es.onerror = () => { this.sseConnected = false; };
+    }
+  };
+}
+</script>
+</body>
+</html>
